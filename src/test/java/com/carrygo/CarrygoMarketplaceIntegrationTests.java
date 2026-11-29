@@ -7,6 +7,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
@@ -15,6 +16,7 @@ import java.util.Map;
 import static org.hamcrest.Matchers.is;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
@@ -51,11 +53,13 @@ class CarrygoMarketplaceIntegrationTests {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.content[0].id", is((int) tripId)));
         mvc.perform(get("/api/trips").param("source", "boston").param("destination", "NEW YORK"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.content[0].id", is((int) tripId)));
-        mvc.perform(get("/api/packages"))
+        mvc.perform(get("/api/packages").param("source", "Boston").param("destination", "New York"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.content[0].id", is((int) packageId)));
-        mvc.perform(get("/api/packages").param("before", deadline.minusDays(1).toString()))
+        mvc.perform(get("/api/packages").param("source", "Boston").param("destination", "New York")
+                        .param("before", deadline.minusDays(1).toString()))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.content.length()", is(0)));
-        mvc.perform(get("/api/packages").param("before", deadline.toString()))
+        mvc.perform(get("/api/packages").param("source", "Boston").param("destination", "New York")
+                        .param("before", deadline.toString()))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.content[0].id", is((int) packageId)));
 
         mvc.perform(get("/api/packages/{id}/matches", packageId).header("Authorization", "Bearer " + travelerToken))
@@ -110,6 +114,24 @@ class CarrygoMarketplaceIntegrationTests {
         mvc.perform(post("/api/auth/register").contentType(MediaType.APPLICATION_JSON)
                 .content(json(Map.of("name", "Admin", "email", "admin@example.test", "password", "strong-password", "role", "ADMIN"))))
                 .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void startsWithoutCloudinaryAndReportsImageUploadsUnavailable() throws Exception {
+        String senderToken = register("Image Sender", "image-sender@example.test", "SENDER");
+        MvcResult packageResult = mvc.perform(post("/api/packages")
+                .header("Authorization", "Bearer " + senderToken).contentType(MediaType.APPLICATION_JSON)
+                .content(json(Map.of("sourceCity", "Imageville", "destinationCity", "Uploadtown", "description", "Books",
+                        "weightKg", 2.0, "budget", 25.0, "deliveryDeadline", LocalDate.now().plusDays(2).toString()))))
+                .andExpect(status().isCreated()).andReturn();
+        long packageId = objectMapper.readTree(packageResult.getResponse().getContentAsString()).get("id").asLong();
+        MockMultipartFile image = new MockMultipartFile("file", "test.jpg", "image/jpeg",
+                new byte[]{(byte) 0xff, (byte) 0xd8, (byte) 0xff});
+
+        mvc.perform(multipart("/api/packages/{id}/images", packageId).file(image)
+                        .header("Authorization", "Bearer " + senderToken))
+                .andExpect(status().isServiceUnavailable())
+                .andExpect(jsonPath("$.message", is("Image uploads are unavailable until Cloudinary is configured")));
     }
 
     @Test

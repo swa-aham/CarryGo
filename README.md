@@ -56,7 +56,7 @@ com.carrygo
    jdbc:postgresql://<host>/<database>?sslmode=require&channelBinding=require
    ```
 
-6. Copy `.env.example` to `.env`. The application itself does not load `.env`; export these variables in your shell or configure them in your IDE/run configuration.
+6. Copy `.env.example` to `.env` and replace its placeholders. Spring loads this optional properties file locally; deployment platforms should use their environment-variable settings instead.
 7. Set `DB_URL`, `DB_USERNAME`, and `DB_PASSWORD` without quotes.
 8. Set a 32-byte-or-longer random `JWT_SECRET`.
 9. Run Flyway by starting the application: `./mvnw spring-boot:run`.
@@ -114,22 +114,25 @@ When omitted, the image-storage implementation can remain disabled until credent
 | `DB_URL` | Yes for PostgreSQL runtime | Neon JDBC URL |
 | `DB_USERNAME` | Yes | Database user |
 | `DB_PASSWORD` | Yes | Database password |
+| `PORT` | No | HTTP listen port; defaults to `8080`, supplied by Render |
 | `JWT_SECRET` | Yes | JWT signing secret |
 | `JWT_EXPIRATION_MS` | No | Access-token lifetime; default 86400000 ms |
 | `JWT_EXPIRATION` | No | Alias for `JWT_EXPIRATION_MS`; takes precedence when set |
 | `CLOUDINARY_CLOUD_NAME` | No | Cloudinary cloud name |
 | `CLOUDINARY_API_KEY` | No | Cloudinary API key |
 | `CLOUDINARY_API_SECRET` | No | Cloudinary API secret |
-| `CORS_ALLOWED_ORIGINS` | No | Comma-separated frontend origins |
+| `CORS_ALLOWED_ORIGINS` | Required for cross-origin production frontend | Comma-separated exact frontend origins; no wildcard |
 
 ## Run locally
 
 ```powershell
+Copy-Item .env.example .env
+# Fill DB_URL, DB_USERNAME, DB_PASSWORD, and JWT_SECRET in .env first.
 .\mvnw.cmd test
 .\mvnw.cmd spring-boot:run
 ```
 
-Tests use H2 and do not require Neon credentials. The test profile also disables Flyway.
+Tests use H2 and do not require Neon credentials. The test profile also disables Flyway. The local server uses `PORT` when set and otherwise listens on port 8080.
 
 ## API documentation
 
@@ -182,15 +185,62 @@ Listing endpoints accept Spring pagination parameters such as `page=0&size=20&so
 
 Image upload uses multipart form data with a `file` field. Only JPEG, PNG, and WebP content up to 5 MB are accepted; packages allow at most five images. Image upload returns `503 Service Unavailable` until all Cloudinary settings are provided.
 
+## Production deployment: Render + Neon + Vercel
+
+The backend and standalone frontend are separate projects. Deploy the backend to Render and the frontend to Vercel; keep PostgreSQL on Neon. Do not put database credentials, JWT secrets, or Cloudinary secrets in the frontend.
+
+### 1. Prepare PostgreSQL on Neon
+
+1. Create a Neon project and an **empty database** for CarryGo. To check a first migration safely, use a disposable Neon project/database rather than a database containing production data.
+2. Copy the database host, database name, user and password from Neon. Use the pooled host for a long-running web service if desired.
+3. Configure `DB_URL` in JDBC form, for example `jdbc:postgresql://<neon-host>/<database>?sslmode=require`. Supply username/password separately as `DB_USERNAME` and `DB_PASSWORD`.
+4. On first startup against the empty database, Flyway applies `V1__create_initial_schema.sql`; Hibernate then validates the resulting tables (`ddl-auto=validate`). Existing schemas with a recorded Flyway V1 are left in place and the applied migration is skipped. The migration contains `CREATE`/`INSERT` statements only—no `DROP`, `TRUNCATE`, or database recreation.
+5. Never test migrations against a database with valuable data. Back up existing data before any schema change. If an existing database has the tables but no Flyway history, stop and assess/baseline it explicitly rather than deleting or recreating objects.
+
+### 2. Deploy the backend on Render
+
+1. In Render, create a **Web Service** from the backend Git repository and select **Docker** as the runtime. The Dockerfile is at the repository root; the Docker build compiles the Java 17 application itself.
+2. Set these environment variables in Render (do not commit them):
+
+   | Key | Value |
+   |---|---|
+   | `DB_URL` | Neon JDBC URL, including `sslmode=require` |
+   | `DB_USERNAME` | Neon database user |
+   | `DB_PASSWORD` | Neon database password |
+   | `JWT_SECRET` | New cryptographically random value, at least 32 bytes |
+   | `CORS_ALLOWED_ORIGINS` | Exact Vercel production origin, e.g. `https://carrygo.vercel.app`; comma-separate explicitly approved preview origins |
+   | `CLOUDINARY_CLOUD_NAME` | Optional Cloudinary cloud name |
+   | `CLOUDINARY_API_KEY` | Optional Cloudinary API key |
+   | `CLOUDINARY_API_SECRET` | Optional Cloudinary API secret |
+
+   Render supplies `PORT`; Spring binds to it. Do not add a trailing slash to CORS origins. Do not use `*` with credentials.
+3. Deploy manually when ready. Render applies pending Flyway migrations at startup. The platform's `/v3/api-docs` endpoint can be used as a basic HTTP health check.
+4. Swagger is available at `https://<render-service>.onrender.com/swagger-ui.html`; OpenAPI JSON is at `/v3/api-docs`.
+
+### 3. Deploy the frontend on Vercel
+
+1. Import the standalone `carrygo-frontend` project into Vercel. Set its project root to the frontend directory, build command to `npm run build`, and output directory to `dist`.
+2. Add the Vercel environment variable `VITE_API_BASE_URL=https://<render-service>.onrender.com` for **Production** (and Preview if previews should call the backend). Use the backend origin only, without `/api` or a trailing slash. Production builds intentionally fail if this variable is empty, avoiding an accidental localhost or same-origin API target.
+3. Set the exact deployed Vercel URL in the Render `CORS_ALLOWED_ORIGINS` value. Add a separate, explicitly approved preview origin if needed. Redeploy the frontend after changing build-time environment variables.
+4. `vercel.json` rewrites client-side routes to `index.html`; API requests go directly to the Render API.
+
+### 4. Configure optional Cloudinary uploads
+
+Create a Cloudinary account and set all three Cloudinary variables on Render. The backend starts without them, but uploads return HTTP 503 until all three are present. Uploads accept valid JPEG, PNG or WebP images, up to 5 MB each and five images per package. After configuring the credentials, verify an upload using a non-sensitive test image, then confirm the returned secure URL and image deletion workflow in the app. Never add Cloudinary secrets to Vercel.
+
+### Migration verification limitation
+
+The migration has been reviewed for PostgreSQL syntax and non-destructive operations, and Hibernate/Flyway behavior is configured with `ddl-auto=validate`. A fresh PostgreSQL execution was not run as part of this workspace check: Docker Desktop's Linux engine and local PostgreSQL/`psql` are unavailable. Validate it on a disposable empty Neon database before production rollout; do not infer fresh-PostgreSQL compatibility solely from the H2 test profile.
+
 ## Docker
 
 ```powershell
 .\mvnw.cmd clean package
- docker build -t carrygo-backend .
- docker run --env-file .env -p 8080:8080 carrygo-backend
+docker build -t carrygo-backend .
+docker run --env-file .env -e PORT=8080 -p 8080:8080 carrygo-backend
 ```
 
-`-env-file` should contain deployment-safe environment values only. Do not copy `.env.example` to `.env` with real secrets into source control.
+The multi-stage Dockerfile builds on Java 17 and runs the JAR as a non-root user. `--env-file` should point to a local, ignored `.env` containing real local credentials; never commit it. The container needs the same database, JWT and CORS variables as Render. Cloudinary values remain optional.
 
 ## Main endpoints
 
