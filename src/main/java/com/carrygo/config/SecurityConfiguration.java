@@ -56,7 +56,7 @@ public class SecurityConfiguration {
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authenticationProvider(provider)
                 .authorizeHttpRequests(auth -> auth
-                        .requestMatchers("/api/auth/**", "/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html", "/actuator/health").permitAll()
+                        .requestMatchers("/api/auth/**", "/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html", "/actuator/health", "/api/health").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/trips", "/api/trips/*", "/api/packages", "/api/packages/*", "/api/profiles/*/reviews").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/profiles/*").permitAll()
                         .anyRequest().authenticated())
